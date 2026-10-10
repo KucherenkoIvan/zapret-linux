@@ -1,0 +1,10 @@
+# binaries & build artifacts
+/bin/
+*.test
+*.out
+coverage.*
+
+# editors & OS
+.DS_Store
+.idea/
+.vscode/

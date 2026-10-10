@@ -1,0 +1,25 @@
+table inet zapret_linux
+delete table inet zapret_linux
+table inet zapret_linux {
+	set lan4 {
+		type ipv4_addr; flags interval;
+		elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 }
+	}
+	set lan6 {
+		type ipv6_addr; flags interval;
+		elements = { ::/127, 2001::/32, fc00::/7, fe80::/10, ff00::/8 }
+	}
+
+	chain postnat {
+		type filter hook postrouting priority srcnat + 1; policy accept;
+		meta mark & 0x40000000 != 0 return
+		oifname "eth0" udp dport { 443 } ct original packets 1-9 ip daddr != @lan4 counter queue num 7 bypass
+	}
+
+	# nfqws output must bypass conntrack: fakes with bad seq or
+	# timestamps would be marked INVALID and dropped, or NATed twice.
+	chain predefrag {
+		type filter hook output priority -401; policy accept;
+		meta mark & 0x40000000 != 0 notrack
+	}
+}
