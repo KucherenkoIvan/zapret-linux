@@ -386,9 +386,13 @@ func cmdStatus(p config.Paths) error {
 	}
 	if runtime.GOOS == "linux" {
 		rows = append(rows, []string{"service", service.Status(p)})
-		fw := "not loaded"
-		if firewall.Exists(runner.Table) {
-			fw = "loaded (table inet " + runner.Table + ")"
+		// nft cannot list tables without root; a failed list is not "absent".
+		fw := "unknown (run as root to see)"
+		if os.Geteuid() == 0 {
+			fw = "not loaded"
+			if firewall.Exists(runner.Table) {
+				fw = "loaded (table inet " + runner.Table + ")"
+			}
 		}
 		rows = append(rows, []string{"firewall", fw})
 	}
