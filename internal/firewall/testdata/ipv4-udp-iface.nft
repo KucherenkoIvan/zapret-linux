@@ -13,13 +13,20 @@ table inet zapret_linux {
 	chain postnat {
 		type filter hook postrouting priority srcnat + 1; policy accept;
 		meta mark & 0x40000000 != 0 return
-		oifname "eth0" udp dport { 443 } ct original packets 1-9 ip daddr != @lan4 counter queue num 7 bypass
+		oifname "eth0" udp dport { 443 } ct original packets 1-9 ip daddr != @lan4 meta mark set meta mark | 0x20000000 counter queue num 7 bypass
 	}
 
-	# nfqws output must bypass conntrack: fakes with bad seq or
-	# timestamps would be marked INVALID and dropped, or NATed twice.
+	# What nfqws makes out of an outgoing packet must bypass conntrack:
+	# fakes with bad seq or timestamps would be marked INVALID and dropped,
+	# or NATed twice. Anything else it sends stays tracked, so a reset for
+	# a forwarded client is translated back, except packets conntrack
+	# cannot follow anyway: fragments and TCP without SYN, RST or ACK.
 	chain predefrag {
 		type filter hook output priority -401; policy accept;
-		meta mark & 0x40000000 != 0 notrack
+		meta mark & 0x40000000 == 0 return
+		meta mark & 0x20000000 != 0 counter notrack
+		ip frag-off & 0x1fff != 0 notrack
+		exthdr frag exists notrack
+		tcp flags & (syn | rst | ack) == 0 notrack
 	}
 }

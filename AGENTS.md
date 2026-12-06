@@ -1,8 +1,9 @@
 # Agent instructions
 
 zapret-linux runs Flowseal's zapret-discord-youtube Windows strategies on
-Linux: it parses the `.bat` files, translates winws arguments to nfqws, and
-feeds nfqws through nftables. See README.md for the user-facing contract.
+Linux: it parses the `.bat` files, translates winws2 arguments to nfqws2
+(winws to nfqws for Flowseal 1.x), and feeds it through nftables. See
+README.md for the user-facing contract.
 
 ## Hard rules
 
@@ -16,9 +17,12 @@ feeds nfqws through nftables. See README.md for the user-facing contract.
    touch other tables. Every queue rule keeps `bypass`.
 3. **Flowseal's files are the source of truth.** Do not hand-maintain
    strategies; parse them. Mirror `service.bat` semantics (game filter "12",
-   ipset modes, user list placeholders) unless a deviation is documented.
-4. **nfqws version follows winws.** `fetch` reads the version from
-   `winws.exe`; do not pin a different default.
+   ipset modes, YouTube WS modes, user list placeholders) unless a deviation
+   is documented.
+4. **nfqws version follows winws.** `fetch` reads the engine and version
+   from `winws2.exe` or `winws.exe`; do not pin a different default. Both
+   engines stay supported: `internal/strategy/testdata` pins one Flowseal
+   release of each.
 5. **Downloads are untrusted.** Verify digests, extract only allowlisted
    names, build destination paths ourselves.
 

@@ -1,5 +1,5 @@
-// Package fetch downloads the Flowseal release and the matching nfqws build
-// from GitHub and installs them atomically.
+// Package fetch downloads the Flowseal release and the matching nfqws or
+// nfqws2 build from GitHub and installs them atomically.
 package fetch
 
 import (
@@ -14,10 +14,9 @@ import (
 	"time"
 )
 
-const (
-	FlowsealRepo = "Flowseal/zapret-discord-youtube"
-	ZapretRepo   = "bol-van/zapret"
-)
+// FlowsealRepo publishes the strategies; the repository of the matching
+// nfqws comes from the engine.
+const FlowsealRepo = "Flowseal/zapret-discord-youtube"
 
 // maxDownload bounds an asset; real ones are under 10 MB.
 const maxDownload = 64 << 20

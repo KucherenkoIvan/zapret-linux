@@ -12,7 +12,7 @@ func TestRoundTrip(t *testing.T) {
 	c := Default()
 	for k, v := range map[string]string{
 		"strategy": "alt2", "game_filter": "udp", "game_filter_udp": "27000-27100,3478",
-		"ipset": "any", "interface": "wlan0", "queue": "7", "ipv6": "false",
+		"ipset": "any", "youtube_ws": "ws-fake", "interface": "wlan0", "queue": "7", "ipv6": "false",
 	} {
 		if err := c.Set(k, v); err != nil {
 			t.Fatal(err)
@@ -26,14 +26,16 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.Strategy != "alt2" || got.GameFilter != "udp" || got.GameFilterUDP.String() != "3478,27000-27100" ||
-		got.Ipset != "any" || got.Interface != "wlan0" || got.Queue != 7 || got.IPv6 {
+		got.Ipset != "any" || got.YoutubeWS != "ws-fake" || got.Interface != "wlan0" || got.Queue != 7 || got.IPv6 {
 		t.Errorf("round trip lost data: %+v", got)
 	}
 }
 
 func TestLoadMissingIsDefault(t *testing.T) {
 	c, err := Load(filepath.Join(t.TempDir(), "nope"))
-	if err != nil || c.Strategy != "general" || c.Queue != 200 {
+	// A fresh Flowseal install has the ipset switched off and picks its own
+	// YouTube WS mode.
+	if err != nil || c.Strategy != "general" || c.Queue != 200 || c.Ipset != IpsetNone || c.YoutubeWS != YoutubeWSDefault {
 		t.Errorf("Load missing = %+v, %v", c, err)
 	}
 }
@@ -52,7 +54,8 @@ func TestSetRejects(t *testing.T) {
 	c := Default()
 	for k, v := range map[string]string{
 		"game_filter": "both", "game_filter_tcp": "0-10", "ipset": "x", "interface": "eth0;x", "game_filter_udp": "1,", "interface ": "x",
-		"queue": "70000", "ipv6": "maybe", "strategy": " ", "nope": "1",
+		"youtube_ws": "ws fake --new",
+		"queue":      "70000", "ipv6": "maybe", "strategy": " ", "nope": "1",
 	} {
 		if err := c.Set(k, v); err == nil {
 			t.Errorf("Set(%s, %q): want error", k, v)

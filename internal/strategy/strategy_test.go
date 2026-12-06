@@ -8,11 +8,28 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/KucherenkoIvan/zapret-linux/internal/engine"
 )
 
 var update = flag.Bool("update", false, "rewrite golden files")
 
-const fixtures = "testdata/flowseal-1.10.3"
+// fixtures is the last zapret release; fixtures2 is the first zapret2 one.
+// Both stay: `fetch --version` still installs the old line.
+const (
+	fixtures  = "testdata/flowseal-1.10.3"
+	fixtures2 = "testdata/flowseal-2.0.0"
+)
+
+// releases are the pinned Flowseal releases with their golden directories.
+var releases = []struct {
+	dir, golden string
+	engine      engine.Engine
+	strategies  int
+}{
+	{fixtures, "testdata/golden", engine.Zapret1, 22},
+	{fixtures2, "testdata/golden-2.0.0", engine.Zapret2, 24},
+}
 
 func TestTokenize(t *testing.T) {
 	tests := []struct {
@@ -55,11 +72,48 @@ func TestParseContinuations(t *testing.T) {
 	}
 }
 
+// Flowseal 2.0 puts empty lines between the profiles of one continued
+// command; they do not end it.
+func TestParseBlankLinesInsideContinuation(t *testing.T) {
+	src := "start \"z\" /min \"%BIN%winws2.exe\" --wf-tcp-out=443 ^\r\n" +
+		"\r\n" +
+		"--lua-init=@\"%LUA%blobs.lua\" ^\r\n" +
+		"   \r\n" +
+		"--name=\"Domain Quic\" ^\r\n" +
+		"--new^\r\n" +
+		"\r\n" +
+		"--last\r\n" +
+		"\r\n" +
+		"echo not part of it\r\n"
+	s, err := Parse("t", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"--wf-tcp-out=443", "--lua-init=@%LUA%blobs.lua", "--name=Domain Quic", "--new", "--last"}
+	if s.Engine != engine.Zapret2 || !slices.Equal(s.Args, want) {
+		t.Errorf("engine %d, Args = %q, want %q", s.Engine, s.Args, want)
+	}
+}
+
+func TestParseEngine(t *testing.T) {
+	for exe, want := range map[string]engine.Engine{
+		`"%BIN%winws.exe"`:    engine.Zapret1,
+		`"%BIN%winws2.exe"`:   engine.Zapret2,
+		`C:\z\bin\WINWS2.EXE`: engine.Zapret2,
+	} {
+		s, err := Parse("t", []byte("start \"\" "+exe+" --a\r\n"))
+		if err != nil || s.Engine != want {
+			t.Errorf("%s: engine = %v, err = %v", exe, s, err)
+		}
+	}
+}
+
 func TestParseErrors(t *testing.T) {
 	for name, src := range map[string]string{
 		"no winws":   "@echo off\r\necho hi\r\n",
 		"no args":    "start \"\" \"winws.exe\"\r\n",
 		"glued name": "start \"\" C:\\x\\notwinws.exe.bak --a\r\n",
+		"other exe":  "start \"\" C:\\x\\notwinws.exe --a\r\n",
 	} {
 		if _, err := Parse(name, []byte(src)); err == nil {
 			t.Errorf("%s: want error", name)
@@ -82,22 +136,36 @@ func TestSlug(t *testing.T) {
 	}
 }
 
+func TestLoadDirEveryRelease(t *testing.T) {
+	for _, rel := range releases {
+		all, skipped, err := LoadDir(rel.dir)
+		if err != nil || len(skipped) > 0 {
+			t.Fatal(rel.dir, err, skipped)
+		}
+		if len(all) != rel.strategies {
+			t.Errorf("%s: loaded %d strategies, want %d (service.bat excluded)", rel.dir, len(all), rel.strategies)
+		}
+		slugs := map[string]bool{}
+		for _, s := range all {
+			if slugs[s.Slug] {
+				t.Errorf("%s: duplicate slug %q", rel.dir, s.Slug)
+			}
+			slugs[s.Slug] = true
+			if s.Engine != rel.engine {
+				t.Errorf("%s: %s has engine %d, want %d", rel.dir, s.Name, s.Engine, rel.engine)
+			}
+		}
+	}
+}
+
 func TestLoadDirOrderAndFind(t *testing.T) {
 	all, skipped, err := LoadDir(fixtures)
 	if err != nil || len(skipped) > 0 {
 		t.Fatal(err, skipped)
 	}
-	if len(all) != 22 {
-		t.Fatalf("loaded %d strategies, want 22 (service.bat excluded)", len(all))
-	}
 	var names []string
-	slugs := map[string]bool{}
 	for _, s := range all {
 		names = append(names, s.Name)
-		if slugs[s.Slug] {
-			t.Errorf("duplicate slug %q", s.Slug)
-		}
-		slugs[s.Slug] = true
 	}
 	// ALT2 sorts before ALT10, as in service.bat's menu.
 	if i, j := slices.Index(names, "general (ALT2)"), slices.Index(names, "general (ALT10)"); i > j {
@@ -123,58 +191,89 @@ func testEnv(gameTCP, gameUDP string) Env {
 	}
 }
 
-// TestGolden pins the translation of every shipped strategy. Run with
-// -update after a Flowseal bump and review the diff.
-func TestGolden(t *testing.T) {
-	all, _, err := LoadDir(fixtures)
+// releaseEnv is testEnv with the YouTube WS mode a fresh install of the
+// release runs, read from its service.bat like the real thing.
+func releaseEnv(t *testing.T, dir, mode string) Env {
+	t.Helper()
+	env := testEnv("12", "12")
+	src, err := os.ReadFile(filepath.Join(dir, "service.bat"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range all {
-		t.Run(s.Slug, func(t *testing.T) {
-			res, err := s.Resolve(testEnv("12", "12"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(res.Warnings) > 0 {
-				t.Errorf("unexpected warnings: %q", res.Warnings)
-			}
-			for _, a := range res.Args {
-				if strings.HasPrefix(a, "--wf-") || strings.Contains(a, "%") {
-					t.Errorf("untranslated arg %q", a)
-				}
-			}
-			for _, f := range res.Files {
-				dir, name := filepath.Split(strings.TrimPrefix(f, "/z/"))
-				if _, err := os.Stat(filepath.Join(fixtures, dir, name)); err != nil && !strings.HasSuffix(name, "-user.txt") {
-					t.Errorf("references a file Flowseal does not ship: %s", f)
-				}
-			}
-			got := render(res)
-			path := filepath.Join("testdata", "golden", s.Slug+".txt")
-			if *update {
-				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	ws, err := ParseYoutubeWS(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws == nil {
+		return env
+	}
+	if mode == "" {
+		mode = ws.Default
+	}
+	if env.YoutubeWSOptions, env.YoutubeWSProfile, err = ws.Expand(mode); err != nil {
+		t.Fatal(err)
+	}
+	return env
+}
+
+// TestGolden pins the translation of every shipped strategy. Run with
+// -update after a Flowseal bump and review the diff.
+func TestGolden(t *testing.T) {
+	for _, rel := range releases {
+		all, _, err := LoadDir(rel.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := releaseEnv(t, rel.dir, "")
+		for _, s := range all {
+			t.Run(filepath.Base(rel.dir)+"/"+s.Slug, func(t *testing.T) {
+				res, err := s.Resolve(env)
+				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
-					t.Fatal(err)
+				if len(res.Warnings) > 0 {
+					t.Errorf("unexpected warnings: %q", res.Warnings)
 				}
-				return
-			}
-			want, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("%v (run go test -update)", err)
-			}
-			if got != string(want) {
-				t.Errorf("golden mismatch for %s; run go test -update and review the diff\ngot:\n%s", s.Name, got)
-			}
-		})
+				for _, a := range res.Args {
+					if strings.HasPrefix(a, "--wf-") || strings.ContainsAny(a, `%\"`) {
+						t.Errorf("untranslated arg %q", a)
+					}
+				}
+				for _, f := range res.Files {
+					dir, name := filepath.Split(strings.TrimPrefix(f, "/z/"))
+					if _, err := os.Stat(filepath.Join(rel.dir, dir, name)); err != nil && !strings.HasSuffix(name, "-user.txt") {
+						t.Errorf("references a file Flowseal does not ship: %s", f)
+					}
+				}
+				got := render(res)
+				path := filepath.Join(rel.golden, s.Slug+".txt")
+				if *update {
+					if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				want, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatalf("%v (run go test -update)", err)
+				}
+				if got != string(want) {
+					t.Errorf("golden mismatch for %s; run go test -update and review the diff\ngot:\n%s", s.Name, got)
+				}
+			})
+		}
 	}
 }
 
 func render(r *Resolved) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "tcp: %s\nudp: %s\nipv4: %t\nipv6: %t\n", r.TCP, r.UDP, r.IPv4, r.IPv6)
+	if r.TCPFull {
+		b.WriteString("tcp-full: true\n")
+	}
 	for _, a := range r.Args {
 		b.WriteString(a + "\n")
 	}
@@ -222,6 +321,45 @@ func TestResolveWindowsOptions(t *testing.T) {
 			}
 			return ""
 		}},
+		// zapret2 spells the port options with a direction.
+		{args: []string{"--wf-tcp-out=80,443", "--wf-udp-out", "443", "--x"}, check: func(r *Resolved) string {
+			if r.TCP.String() != "80,443" || r.UDP.String() != "443" || r.TCPFull || !slices.Equal(r.Args, []string{"--x"}) {
+				return fmt.Sprintf("%+v", r)
+			}
+			return ""
+		}},
+		{args: []string{"--wf-tcp-out=443", "--wf-tcp-empty=1"}, check: func(r *Resolved) string {
+			if !r.TCPFull || len(r.Args) != 0 || len(r.Warnings) != 0 {
+				return fmt.Sprintf("%+v", r)
+			}
+			return ""
+		}},
+		{args: []string{"--wf-tcp-out=443", "--wf-tcp-empty=1", "--wf-tcp-empty=0"}, check: func(r *Resolved) string {
+			if r.TCPFull {
+				return "last --wf-tcp-empty must win"
+			}
+			return ""
+		}},
+		// An option with an optional value must not swallow the next one.
+		{args: []string{"--wf-tcp-out=443", "--wf-dup-check", "--x", "--wf-priority=5"}, check: func(r *Resolved) string {
+			if len(r.Warnings) != 2 || !slices.Equal(r.Args, []string{"--x"}) {
+				return fmt.Sprintf("%+v", r)
+			}
+			return ""
+		}},
+		// Files named relative to bin\, as service.bat writes them.
+		{args: []string{"--wf-tcp-out=443", `--lua-init=@..\lua\a.lua`, `--hostlist=..\lists\b.txt`, "--blob=x:@%BIN%c.bin"}, check: func(r *Resolved) string {
+			want := []string{"--lua-init=@/z/lua/a.lua", "--hostlist=/z/lists/b.txt", "--blob=x:@/z/bin/c.bin"}
+			if !slices.Equal(r.Args, want) || !slices.Equal(r.Files, []string{"/z/lua/a.lua", "/z/lists/b.txt", "/z/bin/c.bin"}) {
+				return fmt.Sprintf("%+v", r)
+			}
+			return ""
+		}},
+		{args: []string{"--wf-tcp-out=443", "--wf-tcp-empty=yes"}, wantErr: true},
+		{args: []string{"--wf-tcp-out=443", "--wf-tcp-in=443"}, wantErr: true},
+		{args: []string{"--wf-tcp-out=443", "--wf-icmp-in=11"}, wantErr: true},
+		{args: []string{"--wf-tcp-out=443", "--wf-raw-filter=ip"}, wantErr: true},
+		{args: []string{"--wf-tcp-out=443", "%YoutubeWSNew%"}, wantErr: true},
 		{args: []string{"--wf-tcp=443", "--wf-raw=outbound"}, wantErr: true},
 		{args: []string{"--wf-tcp=443", "--wf-l3=ipx"}, wantErr: true},
 		{args: []string{"--wf-tcp=abc"}, wantErr: true},

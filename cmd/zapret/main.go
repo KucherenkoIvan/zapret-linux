@@ -1,5 +1,5 @@
 // Command zapret runs Flowseal's zapret-discord-youtube strategies on Linux
-// with nfqws and nftables.
+// with nfqws or nfqws2 and nftables.
 package main
 
 import (
@@ -32,7 +32,8 @@ Usage: zapret [--root DIR] <command> [args]
 
 Setup:
   fetch [--version V] [--nfqws-version V] [--arch A]
-                        download a Flowseal release and the nfqws it was built with
+                        download a Flowseal release and the nfqws or nfqws2
+                        its winws was built from
   service install|remove|restart|status
                         run at boot via systemd
 
@@ -47,7 +48,9 @@ Settings:
   set KEY VALUE         change a setting and restart the service if it runs
                         keys: strategy, game_filter (off|all|tcp|udp),
                         game_filter_tcp, game_filter_udp (port ranges),
-                        ipset (loaded|none|any), interface, queue, ipv6
+                        ipset (loaded|none|any),
+                        youtube_ws (default|disabled|a mode from status),
+                        interface, queue, ipv6
 
 Other:
   status                versions, settings, service and firewall state
@@ -121,7 +124,7 @@ func envOr(key, def string) string {
 func cmdFetch(p config.Paths, args []string) error {
 	fs := flag.NewFlagSet("fetch", flag.ContinueOnError)
 	ver := fs.String("version", "", "Flowseal release tag (default: latest)")
-	nfqwsVer := fs.String("nfqws-version", "", "zapret release for nfqws (default: the one Flowseal's winws.exe is)")
+	nfqwsVer := fs.String("nfqws-version", "", "zapret or zapret2 release to take nfqws from (default: the one Flowseal's winws is)")
 	arch := fs.String("arch", runtime.GOARCH, "nfqws architecture (Go GOARCH)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -143,35 +146,35 @@ func cmdFetch(p config.Paths, args []string) error {
 	if err != nil {
 		return err
 	}
-	zapretVer, err := fetch.InstallFlowseal(p, rel.Tag, flowseal, *nfqwsVer)
+	eng, coreVer, err := fetch.InstallFlowseal(p, rel.Tag, flowseal, *nfqwsVer)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Flowseal %s installed into %s (winws is zapret %s)\n", rel.Tag, p.Bundle(), zapretVer)
+	fmt.Printf("Flowseal %s installed into %s (%s is %s %s)\n", rel.Tag, p.Bundle(), eng.Winws(), eng.Name(), coreVer)
 
-	if fetch.NfqwsVersion(p) == zapretVer {
-		if _, err := os.Stat(p.Nfqws()); err == nil {
-			fmt.Printf("nfqws %s already installed\n", zapretVer)
+	if fetch.NfqwsVersion(p, eng) == coreVer {
+		if _, err := os.Stat(p.Nfqws(eng)); err == nil {
+			fmt.Printf("%s %s already installed\n", eng.Binary(), coreVer)
 			return nil
 		}
 	}
-	zrel, err := gh.Release(ctx, fetch.ZapretRepo, zapretVer)
+	zrel, err := gh.Release(ctx, eng.Repo(), coreVer)
 	if err != nil {
 		return err
 	}
-	zasset, err := zrel.Asset(fetch.ZapretAssetName(zrel.Tag))
+	zasset, err := zrel.Asset(eng.AssetName(zrel.Tag))
 	if err != nil {
 		return err
 	}
-	fmt.Printf("zapret %s: downloading %s\n", zrel.Tag, zasset.Name)
+	fmt.Printf("%s %s: downloading %s\n", eng.Name(), zrel.Tag, zasset.Name)
 	zdata, err := gh.Download(ctx, zasset)
 	if err != nil {
 		return err
 	}
-	if err := fetch.InstallNfqws(p, zrel.Tag, *arch, zdata); err != nil {
+	if err := fetch.InstallNfqws(p, eng, zrel.Tag, *arch, zdata); err != nil {
 		return err
 	}
-	fmt.Printf("nfqws %s (%s) installed as %s\n", zrel.Tag, *arch, p.Nfqws())
+	fmt.Printf("%s %s (%s) installed as %s\n", eng.Binary(), zrel.Tag, *arch, p.Nfqws(eng))
 	return nil
 }
 
@@ -236,7 +239,7 @@ func cmdShow(p config.Paths, args []string) error {
 	for _, w := range pl.Resolved.Warnings {
 		fmt.Printf("# warning: %s\n", w)
 	}
-	fmt.Printf("\n# nfqws\n%s", runner.ShellQuote([]string{pl.Nfqws}))
+	fmt.Printf("\n# %s\n%s", pl.Strategy.Engine.Binary(), runner.ShellQuote([]string{pl.Nfqws}))
 	for _, a := range pl.Args {
 		fmt.Printf(" \\\n  %s", runner.ShellQuote([]string{a}))
 	}
@@ -375,13 +378,17 @@ func cmdStatus(p config.Paths) error {
 		}
 		return s
 	}
+	eng, _ := bundle.Core(p)
 	rows := [][]string{
 		{"zapret-linux", version},
 		{"flowseal", or(bundle.Version(p), "not installed (zapret fetch)")},
-		{"nfqws", or(fetch.NfqwsVersion(p), "not installed (zapret fetch)")},
+		{eng.Binary(), or(fetch.NfqwsVersion(p, eng), "not installed (zapret fetch)")},
 	}
 	for _, k := range config.Keys {
 		v, _ := c.Get(k)
+		if k == "youtube_ws" {
+			v = youtubeWSStatus(p, v)
+		}
 		rows = append(rows, []string{k, or(v, "-")})
 	}
 	if runtime.GOOS == "linux" {
@@ -397,6 +404,21 @@ func cmdStatus(p config.Paths) error {
 		rows = append(rows, []string{"firewall", fw})
 	}
 	return printTable(rows)
+}
+
+// youtubeWSStatus spells out what the setting means for the installed
+// release: the mode "default" picks, and the other modes on offer.
+func youtubeWSStatus(p config.Paths, value string) string {
+	ws, err := bundle.YoutubeWS(p)
+	switch {
+	case err != nil:
+		return value + " (unreadable: " + err.Error() + ")"
+	case ws == nil:
+		return value + " (not in this Flowseal release)"
+	case value == config.YoutubeWSDefault:
+		value += " = " + ws.Default
+	}
+	return value + " (modes: " + strings.Join(ws.Names(), ", ") + ")"
 }
 
 func cmdFirewall(p config.Paths, args []string) error {

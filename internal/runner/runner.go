@@ -10,12 +10,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/KucherenkoIvan/zapret-linux/internal/bundle"
 	"github.com/KucherenkoIvan/zapret-linux/internal/config"
+	"github.com/KucherenkoIvan/zapret-linux/internal/engine"
 	"github.com/KucherenkoIvan/zapret-linux/internal/firewall"
 	"github.com/KucherenkoIvan/zapret-linux/internal/strategy"
 )
@@ -60,6 +62,15 @@ func Build(p config.Paths, c config.Config) (*Plan, error) {
 	if !res.IPv4 && !c.IPv6 {
 		return nil, fmt.Errorf("%s is IPv6-only but ipv6=false", s.Name)
 	}
+	base := []string{
+		fmt.Sprintf("--qnum=%d", c.Queue),
+		fmt.Sprintf("%s=0x%08x", s.Engine.FwmarkOption(), firewall.DesyncMark),
+	}
+	if s.Engine == engine.Zapret2 {
+		// Flowseal's blobs.lua opens the fake payloads by bare name; the
+		// .bat files run winws2 from bin\ for that.
+		base = append(base, "--chdir="+filepath.Join(p.Bundle(), "bin"))
+	}
 	return &Plan{
 		Strategy: s,
 		Resolved: res,
@@ -68,26 +79,36 @@ func Build(p config.Paths, c config.Config) (*Plan, error) {
 			Queue:     c.Queue,
 			TCP:       res.TCP,
 			UDP:       res.UDP,
+			TCPFull:   res.TCPFull,
 			IPv4:      res.IPv4,
 			IPv6:      res.IPv6 && c.IPv6,
 			Interface: c.Interface,
 		},
-		Nfqws: p.Nfqws(),
-		Args: append([]string{
-			fmt.Sprintf("--qnum=%d", c.Queue),
-			fmt.Sprintf("--dpi-desync-fwmark=0x%08x", firewall.DesyncMark),
-		}, res.Args...),
+		Nfqws: p.Nfqws(s.Engine),
+		Args:  append(base, res.Args...),
 	}, nil
 }
 
-// Check asks nfqws to validate the arguments without running.
+// Check asks nfqws to validate the arguments without running. nfqws2's
+// --dry-run does not start Lua, so a second pass with --intercept=0 runs
+// the init scripts (which load the fake payloads) and exits before the
+// queue is bound.
 func (pl *Plan) Check() error {
-	out, err := exec.Command(pl.Nfqws, append([]string{"--dry-run"}, pl.Args...)...).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("nfqws rejected %s: %w\n%s", pl.Strategy.Name, err, lastLines(out, 5))
+	passes := []string{"--dry-run"}
+	if pl.Strategy.Engine == engine.Zapret2 {
+		passes = append(passes, "--intercept=0")
+	}
+	for _, pass := range passes {
+		out, err := exec.Command(pl.Nfqws, append([]string{pass}, pl.Args...)...).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%s %s rejected %s: %w\n%s", pl.name(), pass, pl.Strategy.Name, err, lastLines(out, 5))
+		}
 	}
 	return nil
 }
+
+// name is the binary's name, as ps and pkill see it.
+func (pl *Plan) name() string { return pl.Strategy.Engine.Binary() }
 
 // Run starts nfqws, installs the firewall rules once nfqws is up, and blocks
 // until ctx is cancelled or nfqws exits. The rules are always removed on
@@ -98,7 +119,7 @@ func (pl *Plan) Run(ctx context.Context, stdout, stderr io.Writer) (err error) {
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.SysProcAttr = childAttrs()
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start nfqws: %w", err)
+		return fmt.Errorf("start %s: %w", pl.name(), err)
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
@@ -111,7 +132,7 @@ func (pl *Plan) Run(ctx context.Context, stdout, stderr io.Writer) (err error) {
 
 	select {
 	case werr := <-exited:
-		return fmt.Errorf("nfqws exited during startup: %v (if it could not bind queue %d, a stale nfqws may hold it: pkill -x nfqws)", werr, pl.Rules.Queue)
+		return fmt.Errorf("%[1]s exited during startup: %[2]v (if it could not bind queue %[3]d, a stale one may hold it: pkill -x %[1]s)", pl.name(), werr, pl.Rules.Queue)
 	case <-ctx.Done():
 		return stop(cmd, exited)
 	case <-time.After(startupGrace):
@@ -122,7 +143,7 @@ func (pl *Plan) Run(ctx context.Context, stdout, stderr io.Writer) (err error) {
 
 	select {
 	case werr := <-exited:
-		return fmt.Errorf("nfqws exited: %v", werr)
+		return fmt.Errorf("%s exited: %v", pl.name(), werr)
 	case <-ctx.Done():
 		return stop(cmd, exited)
 	}

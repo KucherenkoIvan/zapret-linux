@@ -1,6 +1,6 @@
 // Package strategy reads Flowseal's general*.bat files and turns the winws
-// command line inside them into nfqws arguments plus the port filters the
-// Linux firewall must queue.
+// or winws2 command line inside them into nfqws or nfqws2 arguments plus the
+// port filters the Linux firewall must queue.
 package strategy
 
 import (
@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/KucherenkoIvan/zapret-linux/internal/engine"
 )
 
 // Strategy is one Flowseal strategy: the winws arguments exactly as written
@@ -21,7 +23,10 @@ type Strategy struct {
 	Name string
 	// Slug is a shell-friendly alias, e.g. "alt2".
 	Slug string
-	Args []string
+	// Engine is the zapret generation the .bat starts: winws.exe or
+	// winws2.exe.
+	Engine engine.Engine
+	Args   []string
 }
 
 // Parse extracts the winws invocation from a .bat file.
@@ -31,31 +36,44 @@ func Parse(name string, src []byte) (*Strategy, error) {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	tokens := tokenize(line)
+	var eng engine.Engine
 	i := slices.IndexFunc(tokens, func(t string) bool {
-		return strings.HasSuffix(strings.ToLower(t), "winws.exe")
+		e, ok := engine.FromWinws(t)
+		if ok {
+			eng = e
+		}
+		return ok
 	})
 	if i < 0 {
-		return nil, fmt.Errorf("%s: winws.exe is not a separate argument", name)
+		return nil, fmt.Errorf("%s: winws is not a separate argument", name)
 	}
 	args := tokens[i+1:]
 	if len(args) == 0 {
 		return nil, fmt.Errorf("%s: winws has no arguments", name)
 	}
-	return &Strategy{Name: name, Slug: Slug(name), Args: args}, nil
+	return &Strategy{Name: name, Slug: Slug(name), Engine: eng, Args: args}, nil
 }
 
-// winwsLine returns the logical line that runs winws.exe, with cmd's caret
-// line continuations joined.
+// winwsLine returns the logical line that runs winws, with cmd's caret line
+// continuations joined.
 func winwsLine(src []byte) (string, error) {
 	lines := strings.Split(strings.ReplaceAll(string(src), "\r\n", "\n"), "\n")
 	start := slices.IndexFunc(lines, func(l string) bool {
-		return strings.Contains(strings.ToLower(l), "winws.exe")
+		l = strings.ToLower(l)
+		return slices.ContainsFunc(engine.All, func(e engine.Engine) bool { return strings.Contains(l, e.Winws()) })
 	})
 	if start < 0 {
-		return "", errors.New("no winws.exe invocation found")
+		return "", errors.New("no winws invocation found")
 	}
 	var b strings.Builder
-	for _, l := range lines[start:] {
+	for i, l := range lines[start:] {
+		// Flowseal 2.0 separates profiles with empty lines inside the
+		// continued command. cmd keeps reading past them, and so does
+		// service.bat when it installs the service; they act as a space.
+		if i > 0 && strings.TrimSpace(l) == "" {
+			b.WriteByte(' ')
+			continue
+		}
 		// Only a caret that is the very last character continues the line;
 		// "^ " escapes a space, as in cmd.
 		if cont, ok := strings.CutSuffix(l, "^"); ok && !strings.HasSuffix(cont, "^") {

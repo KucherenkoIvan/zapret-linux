@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/KucherenkoIvan/zapret-linux/internal/engine"
 	"github.com/KucherenkoIvan/zapret-linux/internal/portlist"
 )
 
@@ -34,6 +35,14 @@ const (
 	IpsetAny    = "any"
 )
 
+// YoutubeWSDefault picks whatever mode the installed Flowseal release
+// starts with. The other values are the mode names of that release's
+// service.bat, "disabled" among them.
+const YoutubeWSDefault = "default"
+
+// youtubeWSMode is the shape service.bat accepts for a mode name.
+var youtubeWSMode = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+
 // ifaceName is what we accept as a Linux interface name: at most 15 bytes
 // of a conservative charset that needs no quoting in nft or the config.
 var ifaceName = regexp.MustCompile(`^[A-Za-z0-9_.@-]{1,15}$`)
@@ -45,12 +54,14 @@ type Config struct {
 	GameFilterTCP portlist.List
 	GameFilterUDP portlist.List
 	Ipset         string
+	YoutubeWS     string
 	Interface     string
 	Queue         uint16
 	IPv6          bool
 }
 
-// Default matches a fresh Flowseal install.
+// Default matches a fresh Flowseal install: releases ship with the ipset
+// switched to "none" and the real list parked next to it.
 func Default() Config {
 	all, _ := portlist.Parse("1024-65535")
 	return Config{
@@ -58,14 +69,15 @@ func Default() Config {
 		GameFilter:    GameOff,
 		GameFilterTCP: all,
 		GameFilterUDP: all,
-		Ipset:         IpsetLoaded,
+		Ipset:         IpsetNone,
+		YoutubeWS:     YoutubeWSDefault,
 		Queue:         200,
 		IPv6:          true,
 	}
 }
 
 // Keys lists the settable keys in file order.
-var Keys = []string{"strategy", "game_filter", "game_filter_tcp", "game_filter_udp", "ipset", "interface", "queue", "ipv6"}
+var Keys = []string{"strategy", "game_filter", "game_filter_tcp", "game_filter_udp", "ipset", "youtube_ws", "interface", "queue", "ipv6"}
 
 // Set validates and assigns one key.
 func (c *Config) Set(key, value string) error {
@@ -96,6 +108,11 @@ func (c *Config) Set(key, value string) error {
 			return fmt.Errorf("ipset: want loaded, none or any, got %q", value)
 		}
 		c.Ipset = value
+	case "youtube_ws":
+		if !youtubeWSMode.MatchString(value) {
+			return fmt.Errorf("youtube_ws: want default, disabled or a mode name, got %q", value)
+		}
+		c.YoutubeWS = value
 	case "interface":
 		if value != "" && !ifaceName.MatchString(value) {
 			return fmt.Errorf("interface: invalid name %q", value)
@@ -132,6 +149,8 @@ func (c *Config) Get(key string) (string, error) {
 		return c.GameFilterUDP.String(), nil
 	case "ipset":
 		return c.Ipset, nil
+	case "youtube_ws":
+		return c.YoutubeWS, nil
 	case "interface":
 		return c.Interface, nil
 	case "queue":
@@ -235,11 +254,11 @@ func (p Paths) UserLists() string { return p.join("etc/zapret-linux/lists") }
 // State is everything the tool downloads or generates.
 func (p Paths) State() string { return p.join("var/lib/zapret-linux") }
 
-// Bundle is the unpacked Flowseal release: *.bat, lists/, bin/.
+// Bundle is the unpacked Flowseal release: *.bat, lists/, bin/, lua/.
 func (p Paths) Bundle() string { return filepath.Join(p.State(), "flowseal") }
 
-// Nfqws is the nfqws binary matching the bundle's winws.
-func (p Paths) Nfqws() string { return filepath.Join(p.State(), "nfqws") }
+// Nfqws is the nfqws or nfqws2 binary matching the bundle's winws.
+func (p Paths) Nfqws(e engine.Engine) string { return filepath.Join(p.State(), e.Binary()) }
 
 // Generated holds files derived from settings, e.g. ipset mode stand-ins.
 func (p Paths) Generated() string { return filepath.Join(p.State(), "generated") }

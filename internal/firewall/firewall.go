@@ -2,9 +2,11 @@
 // first packets of matching connections to nfqws.
 //
 // The rules mirror upstream zapret's postnat mode: outgoing packets are
-// queued after source NAT (so forwarded traffic, e.g. containers, is seen
-// with its public address), replies before destination NAT, and packets
-// nfqws generates itself are excluded from queueing and from conntrack.
+// queued after source NAT (so forwarded traffic, e.g. a phone or a
+// container behind this machine, is seen with its public address), replies
+// before destination NAT, and packets nfqws generates itself are excluded
+// from queueing. Those it derives from an outgoing packet also skip
+// conntrack.
 package firewall
 
 import (
@@ -22,8 +24,18 @@ import (
 // default). Rules skip marked packets so nfqws never sees its own output.
 const DesyncMark = 0x40000000
 
+// PostnatMark tags a packet queued after source NAT (upstream's
+// DESYNC_MARK_POSTNAT). nfqws copies the mark of the packet it works on to
+// what it sends, so its fakes and segments carry both bits and bypass
+// conntrack: they already have the translated address. A packet it builds
+// without the bit must stay tracked. That is the reset Flowseal's YouTube WS
+// sends to the client: for a client behind this machine only conntrack can
+// translate it back and forward it.
+const PostnatMark = 0x20000000
+
 // Packet budgets per connection, upstream's defaults: strategies only act on
 // the first packets, and queueing a whole stream would cost CPU for nothing.
+// Rules.TCPFull lifts the outgoing TCP budget.
 const (
 	tcpPacketsOut = 9
 	tcpPacketsIn  = 3
@@ -45,8 +57,13 @@ type Rules struct {
 	Queue uint16
 	TCP   portlist.List
 	UDP   portlist.List
-	IPv4  bool
-	IPv6  bool
+	// TCPFull queues every outgoing TCP packet of a connection instead of
+	// the first ones, for strategies that keep rewriting a flow (winws2's
+	// --wf-tcp-empty=1). Every outgoing packet then takes a trip through
+	// user space.
+	TCPFull bool
+	IPv4    bool
+	IPv6    bool
 	// Interface limits queueing to one outgoing interface; empty means all.
 	Interface string
 }
@@ -69,12 +86,17 @@ func (r Rules) Render() (string, error) {
 	var b strings.Builder
 	w := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
 	queue := fmt.Sprintf("counter queue num %d bypass", r.Queue)
+	queueOut := fmt.Sprintf("meta mark set meta mark | 0x%08x %s", PostnatMark, queue)
 	var oif, iif string
 	if r.Interface != "" {
 		oif = fmt.Sprintf("oifname %q ", r.Interface)
 		iif = fmt.Sprintf("iifname %q ", r.Interface)
 	}
 	families := []family{{r.IPv4, "ip", "lan4"}, {r.IPv6, "ip6", "lan6"}}
+	tcpOut := fmt.Sprintf("ct original packets 1-%d ", tcpPacketsOut)
+	if r.TCPFull {
+		tcpOut = ""
+	}
 
 	// Declaring the table before deleting it makes the delete safe when the
 	// table is absent; the whole script is one transaction.
@@ -92,10 +114,10 @@ func (r Rules) Render() (string, error) {
 			continue
 		}
 		if !r.TCP.Empty() {
-			w("\t\t%stcp dport { %s } ct original packets 1-%d %s daddr != @%s %s", oif, nftPorts(r.TCP), tcpPacketsOut, f.match, f.set, queue)
+			w("\t\t%stcp dport { %s } %s%s daddr != @%s %s", oif, nftPorts(r.TCP), tcpOut, f.match, f.set, queueOut)
 		}
 		if !r.UDP.Empty() {
-			w("\t\t%sudp dport { %s } ct original packets 1-%d %s daddr != @%s %s", oif, nftPorts(r.UDP), udpPacketsOut, f.match, f.set, queue)
+			w("\t\t%sudp dport { %s } ct original packets 1-%d %s daddr != @%s %s", oif, nftPorts(r.UDP), udpPacketsOut, f.match, f.set, queueOut)
 		}
 	}
 	w("\t}")
@@ -111,11 +133,18 @@ func (r Rules) Render() (string, error) {
 		w("\t}")
 	}
 	w("")
-	w("\t# nfqws output must bypass conntrack: fakes with bad seq or")
-	w("\t# timestamps would be marked INVALID and dropped, or NATed twice.")
+	w("\t# What nfqws makes out of an outgoing packet must bypass conntrack:")
+	w("\t# fakes with bad seq or timestamps would be marked INVALID and dropped,")
+	w("\t# or NATed twice. Anything else it sends stays tracked, so a reset for")
+	w("\t# a forwarded client is translated back, except packets conntrack")
+	w("\t# cannot follow anyway: fragments and TCP without SYN, RST or ACK.")
 	w("\tchain predefrag {")
 	w("\t\ttype filter hook output priority -401; policy accept;")
-	w("\t\tmeta mark & 0x%08x != 0 notrack", DesyncMark)
+	w("\t\tmeta mark & 0x%08x == 0 return", DesyncMark)
+	w("\t\tmeta mark & 0x%08x != 0 counter notrack", PostnatMark)
+	w("\t\tip frag-off & 0x1fff != 0 notrack")
+	w("\t\texthdr frag exists notrack")
+	w("\t\ttcp flags & (syn | rst | ack) == 0 notrack")
 	w("\t}")
 	w("}")
 	return b.String(), nil

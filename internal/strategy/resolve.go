@@ -11,13 +11,18 @@ import (
 // Env supplies the values service.bat would have set before running a
 // strategy.
 type Env struct {
-	// File maps a placeholder path to a real one: dir is "BIN" or "LISTS",
-	// name is what follows the placeholder, e.g. ("LISTS", "ipset-all.txt").
+	// File maps a placeholder path to a real one: dir is "BIN", "LISTS" or
+	// "LUA", name is what follows the placeholder, e.g.
+	// ("LISTS", "ipset-all.txt").
 	File func(dir, name string) string
 	// GameFilter, GameFilterTCP and GameFilterUDP are the port lists that
 	// replace %GameFilter%, %GameFilterTCP% and %GameFilterUDP%. Flowseal
 	// uses "12" when the filter is off, and so do we.
 	GameFilter, GameFilterTCP, GameFilterUDP string
+	// YoutubeWSOptions and YoutubeWSProfile replace the placeholders of the
+	// same name (Flowseal 2.0+). Each is a piece of command line, several
+	// arguments or none, written as service.bat has it.
+	YoutubeWSOptions, YoutubeWSProfile string
 }
 
 // Resolved is a strategy ready for Linux: nfqws arguments plus the traffic
@@ -27,8 +32,11 @@ type Resolved struct {
 	// the runner adds them.
 	Args []string
 	// TCP and UDP are destination ports to queue, taken from --wf-tcp and
-	// --wf-udp.
+	// --wf-udp (zapret) or --wf-tcp-out and --wf-udp-out (zapret2).
 	TCP, UDP portlist.List
+	// TCPFull asks for every outgoing TCP packet of a connection, empty
+	// ACKs included, not only the first ones (--wf-tcp-empty=1).
+	TCPFull bool
 	// IPv4 and IPv6 say which families to queue (--wf-l3, default both).
 	IPv4, IPv6 bool
 	// Files are every path the arguments reference, in order of appearance.
@@ -38,18 +46,33 @@ type Resolved struct {
 }
 
 var (
-	pathRef  = regexp.MustCompile(`%(BIN|LISTS)%([^%,]*)`)
+	pathRef = regexp.MustCompile(`%(BIN|LISTS|LUA)%([^%,]*)`)
+	// relRef is the other spelling service.bat uses for the same files:
+	// paths relative to bin\, where winws2 runs.
+	relRef   = regexp.MustCompile(`\.\.\\(lists|lua)\\([^%,\\]*)`)
 	leftover = regexp.MustCompile(`%[^%\s]+%`)
 )
 
 // windowsOnly lists winws options with no nfqws equivalent that are safe to
-// drop: they only narrow when winws is active.
+// drop: they only narrow when winws is active, or tune WinDivert itself.
 var windowsOnly = map[string]bool{
-	"wf-iface":    true,
-	"wf-save":     true,
-	"ssid-filter": true,
-	"nlm-filter":  true,
-	"nlm-list":    true,
+	"wf-iface":           true,
+	"wf-save":            true,
+	"wf-dup-check":       true,
+	"wf-priority":        true,
+	"wf-filter-loopback": true,
+	"ssid-filter":        true,
+	"ssid-filter-neg":    true,
+	"nlm-filter":         true,
+	"nlm-filter-neg":     true,
+	"nlm-list":           true,
+}
+
+// optionalValue lists the options above that may come without a value, so
+// the next argument is not theirs.
+var optionalValue = map[string]bool{
+	"nlm-list":     true,
+	"wf-dup-check": true,
 }
 
 // Resolve substitutes placeholders and translates the WinDivert filter
@@ -60,17 +83,25 @@ func (s *Strategy) Resolve(env Env) (*Resolved, error) {
 		"%GameFilterUDP%", env.GameFilterUDP,
 		"%GameFilter%", env.GameFilter,
 	)
+	args := expand(s.Args, env)
 	res := &Resolved{IPv4: true, IPv6: true}
-	for i := 0; i < len(s.Args); i++ {
-		arg := vars.Replace(s.Args[i])
-		arg = pathRef.ReplaceAllStringFunc(arg, func(m string) string {
-			sub := pathRef.FindStringSubmatch(m)
-			p := env.File(sub[1], sub[2])
+	for i := 0; i < len(args); i++ {
+		arg := vars.Replace(args[i])
+		file := func(dir, name string) string {
+			p := env.File(strings.ToUpper(dir), name)
 			res.Files = append(res.Files, p)
 			return p
+		}
+		arg = pathRef.ReplaceAllStringFunc(arg, func(m string) string {
+			sub := pathRef.FindStringSubmatch(m)
+			return file(sub[1], sub[2])
+		})
+		arg = relRef.ReplaceAllStringFunc(arg, func(m string) string {
+			sub := relRef.FindStringSubmatch(m)
+			return file(sub[1], sub[2])
 		})
 		if m := leftover.FindString(arg); m != "" {
-			return nil, fmt.Errorf("%s: unknown variable %s in %q", s.Name, m, s.Args[i])
+			return nil, fmt.Errorf("%s: unknown variable %s in %q", s.Name, m, args[i])
 		}
 
 		name, value, hasValue := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
@@ -78,12 +109,12 @@ func (s *Strategy) Resolve(env Env) (*Resolved, error) {
 			res.Args = append(res.Args, arg)
 			continue
 		}
-		if !hasValue && name != "nlm-list" {
-			if i+1 >= len(s.Args) {
+		if !hasValue && !optionalValue[name] {
+			if i+1 >= len(args) {
 				return nil, fmt.Errorf("%s: --%s needs a value", s.Name, name)
 			}
 			i++
-			value = vars.Replace(s.Args[i])
+			value = vars.Replace(args[i])
 		}
 		if err := res.applyWindowsOption(name, value); err != nil {
 			return nil, fmt.Errorf("%s: %w", s.Name, err)
@@ -95,17 +126,45 @@ func (s *Strategy) Resolve(env Env) (*Resolved, error) {
 	return res, nil
 }
 
+// expand replaces the placeholders that stand for several arguments. cmd
+// substitutes them as text before it splits the line, so the value is
+// tokenized the same way the .bat itself was.
+func expand(args []string, env Env) []string {
+	multi := strings.NewReplacer(
+		"%YoutubeWSOptions%", env.YoutubeWSOptions,
+		"%YoutubeWSProfile%", env.YoutubeWSProfile,
+	)
+	out := make([]string, 0, len(args))
+	for _, a := range args {
+		if r := multi.Replace(a); r != a {
+			out = append(out, tokenize(r)...)
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
 func (r *Resolved) applyWindowsOption(name, value string) error {
 	switch name {
-	case "wf-tcp", "wf-udp":
+	case "wf-tcp", "wf-tcp-out", "wf-udp", "wf-udp-out":
 		ports, err := portlist.Parse(value)
 		if err != nil {
 			return fmt.Errorf("--%s: %w", name, err)
 		}
-		if name == "wf-tcp" {
+		if strings.HasPrefix(name, "wf-tcp") {
 			r.TCP = r.TCP.Union(ports)
 		} else {
 			r.UDP = r.UDP.Union(ports)
+		}
+	case "wf-tcp-empty":
+		switch value {
+		case "0":
+			r.TCPFull = false
+		case "1":
+			r.TCPFull = true
+		default:
+			return fmt.Errorf("--wf-tcp-empty: want 0 or 1, got %q", value)
 		}
 	case "wf-l3":
 		r.IPv4, r.IPv6 = false, false
@@ -128,7 +187,9 @@ func (r *Resolved) applyWindowsOption(name, value string) error {
 			r.Warnings = append(r.Warnings, "--"+name+" has no Linux equivalent, dropped")
 			return nil
 		}
-		// --wf-raw and --wf-raw-part are arbitrary WinDivert expressions.
+		// --wf-raw* are arbitrary WinDivert expressions; --wf-*-in,
+		// --wf-icmp-* and --wf-ipp-* ask for traffic no shipped strategy
+		// needs, so there are no rules for them yet.
 		return fmt.Errorf("--%s cannot be translated to nftables", name)
 	}
 	return nil

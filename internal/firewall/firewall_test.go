@@ -27,6 +27,10 @@ func TestRenderGolden(t *testing.T) {
 			TCP: ports(t, "12,80,443,2053,2083,2087,2096,8443"), UDP: ports(t, "12,443,19294-19344,50000-50100")},
 		"ipv4-udp-iface": {Table: "zapret_linux", Queue: 7, IPv4: true, Interface: "eth0",
 			UDP: ports(t, "443")},
+		// Flowseal 2.0 with YouTube WS on: whole TCP connections go out
+		// through the queue, replies and UDP keep their budgets.
+		"tcp-full": {Table: "zapret_linux", Queue: 200, IPv4: true, IPv6: true, TCPFull: true,
+			TCP: ports(t, "12,80,443,2053,2083,2087,2096,8443"), UDP: ports(t, "12,443,19294-19344,50000-50100")},
 	}
 	for name, r := range tests {
 		t.Run(name, func(t *testing.T) {
