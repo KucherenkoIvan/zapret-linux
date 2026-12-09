@@ -355,6 +355,15 @@ func TestResolveWindowsOptions(t *testing.T) {
 			}
 			return ""
 		}},
+		// ip_id=zero becomes seq in desync functions, wherever it stands, and
+		// nowhere else.
+		{args: []string{"--wf-tcp-out=443", "--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero", "--lua-desync=fake:blob=x:ip_id=zero:repeats=6", "--blob=ip_id=zero", "--ip-id=zero"}, check: func(r *Resolved) string {
+			want := []string{"--lua-desync=multidisorder:pos=1,midsld-1:ip_id=seq", "--lua-desync=fake:blob=x:ip_id=seq:repeats=6", "--blob=ip_id=zero", "--ip-id=zero"}
+			if !slices.Equal(r.Args, want) || len(r.Warnings) != 0 {
+				return fmt.Sprintf("%+v", r)
+			}
+			return ""
+		}},
 		{args: []string{"--wf-tcp-out=443", "--wf-tcp-empty=yes"}, wantErr: true},
 		{args: []string{"--wf-tcp-out=443", "--wf-tcp-in=443"}, wantErr: true},
 		{args: []string{"--wf-tcp-out=443", "--wf-icmp-in=11"}, wantErr: true},

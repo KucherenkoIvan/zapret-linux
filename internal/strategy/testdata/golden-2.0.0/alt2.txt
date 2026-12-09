@@ -28,7 +28,7 @@ tcp-full: true
 --in-range=x
 --lua-desync=wssize:wsize=1:scale=1
 --payload=tls_client_hello
---lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero
+--lua-desync=multidisorder:pos=1,midsld-1:ip_id=seq
 --new
 --name=Domain Quic
 --filter-udp=443
@@ -54,7 +54,7 @@ tcp-full: true
 --filter-tcp=443
 --hostlist=/z/lists/list-google.txt
 --payload=tls_client_hello
---lua-desync=multisplit:pos=2:seqovl=652:seqovl_pattern=tls_google:ip_id=zero
+--lua-desync=multisplit:pos=2:seqovl=652:seqovl_pattern=tls_google:ip_id=seq
 --new
 --name=Domain TLS
 --filter-tcp=80,443

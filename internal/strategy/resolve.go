@@ -106,7 +106,7 @@ func (s *Strategy) Resolve(env Env) (*Resolved, error) {
 
 		name, value, hasValue := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
 		if !strings.HasPrefix(arg, "--") || (!strings.HasPrefix(name, "wf-") && !windowsOnly[name]) {
-			res.Args = append(res.Args, arg)
+			res.Args = append(res.Args, seqIPID(arg))
 			continue
 		}
 		if !hasValue && !optionalValue[name] {
@@ -124,6 +124,27 @@ func (s *Strategy) Resolve(env Env) (*Resolved, error) {
 		return nil, fmt.Errorf("%s: no --wf-tcp or --wf-udp, nothing to intercept", s.Name)
 	}
 	return res, nil
+}
+
+// seqIPID replaces ip_id=zero in a zapret2 desync function with ip_id=seq.
+//
+// With ip_id=zero a Windows machine still puts ordinary, increasing IP IDs
+// on the wire (seen in a capture next to winws2). nfqws2 sends what it is
+// told: every piece of a split ClientHello leaves with ID 0. On one network
+// the third such packet of a connection never reached the server, so YouTube
+// WS failed under every strategy while the same strategy worked on Windows.
+// seq is what Windows ends up sending.
+func seqIPID(arg string) string {
+	if !strings.HasPrefix(arg, "--lua-desync=") {
+		return arg
+	}
+	parts := strings.Split(arg, ":")
+	for i, p := range parts {
+		if p == "ip_id=zero" {
+			parts[i] = "ip_id=seq"
+		}
+	}
+	return strings.Join(parts, ":")
 }
 
 // expand replaces the placeholders that stand for several arguments. cmd

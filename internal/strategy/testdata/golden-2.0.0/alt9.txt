@@ -29,7 +29,7 @@ tcp-full: true
 --in-range=x
 --lua-desync=wssize:wsize=1:scale=1
 --payload=tls_client_hello
---lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero
+--lua-desync=multidisorder:pos=1,midsld-1:ip_id=seq
 --new
 --name=Domain Quic
 --filter-udp=443
@@ -37,9 +37,9 @@ tcp-full: true
 --hostlist=/z/lists/list-general-user.txt
 --import=h
 --payload=quic_initial
---lua-desync=fake:blob=quic_google2:repeats=4:ip_id=zero
---lua-desync=fake:blob=quic_google3:repeats=1:ip_id=zero
---lua-desync=send:repeats=1:dir=out:ip_id=zero
+--lua-desync=fake:blob=quic_google2:repeats=4:ip_id=seq
+--lua-desync=fake:blob=quic_google3:repeats=1:ip_id=seq
+--lua-desync=send:repeats=1:dir=out:ip_id=seq
 --new
 --name=Discord Voice
 --filter-udp=19294-19344,50000-50100
@@ -57,14 +57,14 @@ tcp-full: true
 --filter-tcp=443
 --hostlist-domains=googlevideo.com
 --payload=tls_client_hello
---lua-desync=fake:blob=zero4:tcp_ts=-600000:ip_id=zero:repeats=11
---lua-desync=multidisorder:pos=1,sld+2,midsld+2,endhost-3:ip_id=zero
+--lua-desync=fake:blob=zero4:tcp_ts=-600000:ip_id=seq:repeats=11
+--lua-desync=multidisorder:pos=1,sld+2,midsld+2,endhost-3:ip_id=seq
 --new
 --name=Youtube
 --filter-tcp=443
 --hostlist=/z/lists/list-google.txt
 --payload=tls_client_hello
---lua-desync=hostfakesplit:host=www.google.com:tcp_ts=-600000:ip_id=zero:repeats=4
+--lua-desync=hostfakesplit:host=www.google.com:tcp_ts=-600000:ip_id=seq:repeats=4
 --new
 --name=Domain TLS
 --filter-tcp=80,443

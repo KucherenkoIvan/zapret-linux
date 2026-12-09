@@ -30,7 +30,7 @@ tcp-full: true
 --in-range=x
 --lua-desync=wssize:wsize=1:scale=1
 --payload=tls_client_hello
---lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero
+--lua-desync=multidisorder:pos=1,midsld-1:ip_id=seq
 --new
 --name=Domain Quic
 --filter-udp=443
@@ -57,9 +57,9 @@ tcp-full: true
 --import=h
 --lua-desync=syndata
 --payload=tls_client_hello,http_req
---lua-desync=fake:blob=tls_google3:tls_mod=rnd,dupsid,sni=www.google.com:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=7
---lua-desync=fake:blob=stun2:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=3
---lua-desync=multidisorder:pos=1,midsld:ip_id=zero
+--lua-desync=fake:blob=tls_google3:tls_mod=rnd,dupsid,sni=www.google.com:tcp_seq=-10000:tcp_ack=-66000:ip_id=seq:repeats=7
+--lua-desync=fake:blob=stun2:tcp_seq=-10000:tcp_ack=-66000:ip_id=seq:repeats=3
+--lua-desync=multidisorder:pos=1,midsld:ip_id=seq
 --new
 --name=GameFilter TCP
 --filter-tcp=12

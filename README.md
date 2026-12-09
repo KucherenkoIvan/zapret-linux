@@ -278,6 +278,7 @@ The distro, kernel, and connection type (ISP, mobile or home). Then:
 | `%GameFilter*%`, `%YoutubeWS*%` | values from the settings, computed as `service.bat` does |
 | `--wf-raw*`, `--wf-*-in`, `--wf-icmp-*`, `--wf-ipp-*` | rejected: no nftables translation (no shipped strategy uses them) |
 | `--ssid-filter`, `--nlm-*`, `--wf-iface`, `--wf-save`, `--wf-dup-check`, `--wf-priority` | dropped with a warning |
+| `ip_id=zero` in a `--lua-desync` function | `ip_id=seq`: Windows still sends increasing IP IDs with `zero`, nfqws2 would send real zeros, and a network can drop the repeats |
 | everything else | passed to nfqws2 unchanged |
 
 Only the first packets of each connection go to nfqws2: 9 outgoing, 3
