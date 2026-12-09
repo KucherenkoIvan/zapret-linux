@@ -233,7 +233,10 @@ TLS handshake gets through. For the real check, run the best candidates in
 the foreground and use the browser and Discord:
 
 - YouTube: 1080p plays without stalls. This exercises the QUIC (UDP 443) and
-  TCP 443 profiles.
+  TCP 443 profiles. Watch for a few minutes and seek. A video can start from
+  a cache inside the provider's network, which may not be filtered at all,
+  and move to Google's own servers later. A probe that only reaches the
+  cache passes while the video stalls.
 - Discord: the app logs in and joins a voice channel; voice is UDP
   50000-50100.
 - Watch traffic hit nfqws2:
@@ -278,7 +281,7 @@ The distro, kernel, and connection type (ISP, mobile or home). Then:
 | `%GameFilter*%`, `%YoutubeWS*%` | values from the settings, computed as `service.bat` does |
 | `--wf-raw*`, `--wf-*-in`, `--wf-icmp-*`, `--wf-ipp-*` | rejected: no nftables translation (no shipped strategy uses them) |
 | `--ssid-filter`, `--nlm-*`, `--wf-iface`, `--wf-save`, `--wf-dup-check`, `--wf-priority` | dropped with a warning |
-| `ip_id=zero` in a `--lua-desync` function | `ip_id=seq`: Windows still sends increasing IP IDs with `zero`, nfqws2 would send real zeros, and a network can drop the repeats |
+| `ip_id=zero` in a `--lua-desync` function | `ip_id=seq`; see [IP ID](#ip-id) |
 | everything else | passed to nfqws2 unchanged |
 
 Only the first packets of each connection go to nfqws2: 9 outgoing, 3
@@ -290,6 +293,51 @@ strategy.
 nfqws2 runs with `bin/` of the unpacked release as its working directory,
 like `winws2.exe` does: Flowseal's `blobs.lua` opens the fake payloads by
 bare file name.
+
+### IP ID
+
+Flowseal's 2.0 strategies and every YouTube WS mode pass `ip_id=zero` to
+their desync functions. Upstream documents that the option behaves
+differently on Windows and elsewhere.
+
+- zapret2 manual, [standard ipid](https://github.com/bol-van/zapret2/blob/master/docs/manual.en.md#standard-ipid):
+  "Windows replaces zero `ip_id`s with its own sequence, whereas other
+  operating systems do not." On `repeats` the same manual says the copies
+  are binary-identical, IP ID included, and "if you need the `ip_id` to
+  change, you can set it to 0; Windows will then automatically fill in
+  incrementing values. Other systems will not do this."
+- zapret readme, [IP_ID assignment](https://github.com/bol-van/zapret/blob/master/docs/readme.en.md#ip_id-assignment):
+  "Some DPIs check ipv4 ip_id value", and packets that repeat an ID can
+  trigger a block. On `zero` it says "Linux and BSD will send zero, Windows
+  will replace zero with it's own counter."
+
+On Windows `zero` hands the numbering to the system. Originals, fakes and
+each repeat get the next ID of one ordinary sequence. nfqws2 given the same
+option sends every generated packet with ID 0.
+
+This broke YouTube on a network that filters Google's own video servers by
+address. nfqws2 split the ClientHello into pieces that all carried ID 0.
+The first two reached the server and the third never did. TCP to those
+servers failed under all 24 strategies, while the same strategy worked on a
+Windows machine on the same network. A video started from a cache inside
+the provider's network and stalled when the player moved on.
+
+zapret-linux rewrites `ip_id=zero` to `ip_id=seq`. With `seq` nfqws2 counts
+IDs up from the ID of the packet it replaces, the closest it gets to the
+Windows sequence without the system's help. TCP then got through under
+every strategy. `ip_id=rnd` and no option at all worked too.
+
+Two differences from Windows remain.
+
+- With `repeats=N` the N copies share one ID, as the manual says. On that
+  network, QUIC fakes with one ID each passed as often as the shipped
+  `repeats`, so zapret-linux leaves `repeats` alone.
+- The system does not know which IDs nfqws2 used, so a later packet of the
+  connection can repeat one.
+
+zapret-linux passes `--ip-id=zero` of Flowseal 1.x to nfqws unchanged. A
+test on the same network showed no difference between `zero` and `seq`
+there.
 
 ## Other devices through this machine
 
@@ -313,6 +361,8 @@ and forwards it.
   is not queued, and with both bits its packets go untracked. The bits are
   fixed in this tool.
 - One instance at a time: the service and `zapret run` share a lock.
+- `ip_id=zero` becomes `ip_id=seq`, which is close to what Windows sends
+  but not the same; see [IP ID](#ip-id).
 - If the runner is killed with SIGKILL outside systemd, nfqws2 keeps running
   and holds the queue: `sudo pkill -x 'nfqws2?' && sudo zapret firewall down`.
 - The YouTube WS modes are read from `service.bat` by pattern. If Flowseal
